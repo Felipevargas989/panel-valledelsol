@@ -181,7 +181,7 @@ export async function ultimoDiaGuardado(): Promise<Record<string, string | null>
 // ── Lecturas para las vistas (mismas formas que la v1) ───────
 // Las páginas reciben exactamente los mismos objetos que antes recibían de
 // las APIs, así que el cambio de fuente no las obliga a cambiar.
-import { EVENTOS, HEREDADOS, type DatosSitio, type Totales } from "./ga4";
+import { EVENTOS, HEREDADOS, PASOS_RESERVA, type DatosSitio, type Totales } from "./ga4";
 import type { PublicoMeta } from "./meta";
 import { periodoAnterior, sumarDias } from "./calculos";
 
@@ -257,8 +257,11 @@ export async function sitioDesdeBase(desde: string, hasta: string): Promise<Dato
       desgloseSitio(desde, hasta, "aparato", 5, "personas"),
       desgloseSitio(desde, hasta, "sistema", 7, "personas"),
       consulta<{ clave: string; cantidad: number }>(
+        // Los pasos del motor de reservas no son conversiones: quedan fuera de
+        // esta lista y de su total (se muestran en Conversiones, aparte).
         `select clave, sum(conversiones)::int cantidad from panel.sitio_desglose
-          where fecha between $1 and $2 and tipo = 'evento' group by clave order by 2 desc`, [desde, hasta],
+          where fecha between $1 and $2 and tipo = 'evento' and clave <> all($3::text[])
+          group by clave order by 2 desc`, [desde, hasta, Object.keys(PASOS_RESERVA)],
       ),
     ]);
 
@@ -392,4 +395,15 @@ export async function leerGoogleEventos(desde: string, hasta: string) {
       where fecha between $1 and $2 group by campana, evento`,
     [desde, hasta],
   );
+}
+
+/** Cuántas veces ocurrió cada evento en todo el sitio en el rango (de la
+ *  tabla de desgloses, tipo «evento»). Sirve para el camino de la reserva. */
+export async function leerEventosSitio(desde: string, hasta: string, claves: string[]) {
+  const filas = await consulta<{ clave: string; cantidad: number }>(
+    `select clave, sum(conversiones)::int cantidad from panel.sitio_desglose
+      where fecha between $1 and $2 and tipo = 'evento' and clave = any($3::text[]) group by clave`,
+    [desde, hasta, claves],
+  );
+  return Object.fromEntries(filas.map((f) => [f.clave, f.cantidad])) as Record<string, number>;
 }

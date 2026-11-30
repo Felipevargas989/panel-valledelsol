@@ -213,6 +213,19 @@ export const HEREDADOS: Record<string, string> = {
   purchase: "Compra (evento antiguo)",
 };
 
+/** Los pasos intermedios del motor de reservas (widget de Aloha), entre
+ *  «Reservar» y la reserva pagada. Llegan a Analytics desde el 30-11-2026,
+ *  pero NO están marcados como evento clave: por eso se leen con
+ *  `eventCount` y no con `keyEvents` (que para ellos daría siempre cero).
+ *  No son conversiones: no suman en ningún total, solo dibujan el camino. */
+export const PASOS_RESERVA: Record<string, string> = {
+  aloha_widget_unit_viewed: "Abrió una cabaña",
+  aloha_widget_quote_ready: "Vio el precio",
+  aloha_widget_checkout_started: "Dejó sus datos",
+  aloha_widget_payment_started: "Abrió el pago",
+};
+const PASOS = Object.keys(PASOS_RESERVA);
+
 const NUESTRAS = Object.keys(EVENTOS);
 const soloNuestras = {
   filter: { fieldName: "eventName", inListFilter: { values: NUESTRAS } },
@@ -606,12 +619,15 @@ export async function leerSitioPorDia(desde: string, hasta: string): Promise<Sit
         // Todos los eventos clave, nuestros y heredados, para mostrar cuáles
         // cuenta el panel y cuáles no.
         porDia("eventName", ["keyEvents"]),
+        // Los pasos del motor de reservas: no son evento clave, se cuentan
+        // con eventCount. Va en la misma tanda, sin llamada extra.
+        porDia("eventName", ["eventCount"], { filter: { fieldName: "eventName", inListFilter: { values: PASOS } } }),
       ],
     }),
   ]);
   const [rTot, rConv, rCanal, rCanalConv, rFuente] = a.reports ?? [];
   const [rFuenteConv, rEntrada, rEntradaConv, rCiudad, rAparato] = b.reports ?? [];
-  const [rSistema, rPagina, rEvento] = c.reports ?? [];
+  const [rSistema, rPagina, rEvento, rPasos] = c.reports ?? [];
 
   const fecha = (t: string) => `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}`;
   const convDia = new Map(filas(rConv).map((f) => [f.d[0], f.m[0]]));
@@ -644,22 +660,28 @@ export async function leerSitioPorDia(desde: string, hasta: string): Promise<Sit
   for (const f of filas(rEvento)) {
     if (f.m[0] > 0) desgloses.push({ fecha: fecha(f.d[0]), tipo: "evento", clave: f.d[1], a: 0, b: 0, c: f.m[0] });
   }
+  for (const f of filas(rPasos)) {
+    if (f.m[0] > 0) desgloses.push({ fecha: fecha(f.d[0]), tipo: "evento", clave: f.d[1], a: 0, b: 0, c: f.m[0] });
+  }
 
   return { dias, desgloses };
 }
 
-/** Nuestros siete eventos por campaña de Google Ads y día. Una llamada. Es lo
- *  que permite decir si una reserva o una cotización vino de la campaña de
- *  cabañas o de la de eventos, en vez de sumarlas juntas. */
+/** Nuestros siete eventos por campaña de Google Ads y día, más los cuatro
+ *  pasos del motor de reservas. Una llamada. Es lo que permite decir si una
+ *  reserva o una cotización vino de la campaña de cabañas o de la de eventos,
+ *  en vez de sumarlas juntas. Los siete se cuentan como evento clave; los
+ *  pasos, que no lo son, con eventCount (las dos métricas van en la misma
+ *  consulta). */
 export async function leerGoogleEventos(desde: string, hasta: string) {
   const r = await llamar<Reporte>("runReport", {
     dateRanges: [{ startDate: desde, endDate: hasta }],
     dimensions: [{ name: "date" }, { name: "sessionGoogleAdsCampaignName" }, { name: "eventName" }],
-    metrics: [{ name: "keyEvents" }],
+    metrics: [{ name: "keyEvents" }, { name: "eventCount" }],
     dimensionFilter: {
       andGroup: {
         expressions: [
-          { filter: { fieldName: "eventName", inListFilter: { values: NUESTRAS } } },
+          { filter: { fieldName: "eventName", inListFilter: { values: [...NUESTRAS, ...PASOS] } } },
           { notExpression: { filter: { fieldName: "sessionGoogleAdsCampaignName", stringFilter: { value: "(not set)" } } } },
         ],
       },
@@ -667,11 +689,11 @@ export async function leerGoogleEventos(desde: string, hasta: string) {
     limit: 100000,
   });
   return filas(r)
-    .filter((f) => f.m[0] > 0)
     .map((f) => ({
       fecha: `${f.d[0].slice(0, 4)}-${f.d[0].slice(4, 6)}-${f.d[0].slice(6, 8)}`,
       campana: f.d[1],
       evento: f.d[2],
-      cantidad: f.m[0],
-    }));
+      cantidad: f.d[2] in PASOS_RESERVA ? f.m[1] : f.m[0],
+    }))
+    .filter((f) => f.cantidad > 0);
 }

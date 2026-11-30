@@ -8,10 +8,10 @@ import {
   plata, numero, porcentaje, sumarDias, fechaLarga, hoyEnChile, NOMBRE_CANAL, haceUnAnio, mesesDelAnio,
   lineaDe, NOMBRE_LINEA, type Linea, type Variacion,
 } from "../../../lib/calculos";
-import { ga4Conectado, googleAdsDias, explicarError } from "../../../lib/ga4";
+import { ga4Conectado, googleAdsDias, explicarError, PASOS_RESERVA } from "../../../lib/ga4";
 import { metaConectado, metaDias, metaTotalesDia, explicarErrorMeta } from "../../../lib/meta";
 import {
-  baseConectada, leerCampanaDia, serieCampanasDesdeBase, ultimoDiaGuardado, fuentesAlDia, leerGoogleEventos, INICIO_BASE,
+  baseConectada, leerCampanaDia, serieCampanasDesdeBase, ultimoDiaGuardado, fuentesAlDia, leerGoogleEventos, leerEventosSitio, INICIO_BASE,
 } from "../../../lib/base";
 
 export const dynamic = "force-dynamic";
@@ -143,6 +143,12 @@ export default async function Conversiones({
   const otras = (["marca", "otras"] as const)
     .map((l) => medirLinea(l, filas, eventosAhora))
     .filter((m) => m.inversion > 0);
+  // Camino de la reserva: todo el sitio y solo lo que llegó por anuncios de
+  // Google de cabañas, paso por paso.
+  const eventosSitio = conBase ? await leerEventosSitio(desde, hasta, CAMINO.map((p) => p.clave)) : {};
+  const caminoSitio = CAMINO.map((p) => eventosSitio[p.clave] ?? 0);
+  const caminoGoogle = CAMINO.map((p) =>
+    eventosAhora.filter((e) => e.evento === p.clave && lineaDe(e.campana) === "cabanas").reduce((t, e) => t + e.cantidad, 0));
   const consultasCabanasDia = serieDiaria(filas.filter((f) => lineaDe(f.campana) === "cabanas"), desde, hasta, "leads");
 
   return (
@@ -210,6 +216,10 @@ export default async function Conversiones({
                      nota={notaCabanas(lineas.cabanas)}>
               <BarrasDia datos={consultasCabanasDia} formato="numero" descripcion="Consultas de cabañas por día, separadas por canal" />
             </Tarjeta>
+          </div>
+
+          <div style={{ marginTop: 14 }}>
+            <CaminoReserva sitio={caminoSitio} google={caminoGoogle} />
           </div>
 
           {otras.length ? (
@@ -571,6 +581,69 @@ function notaCabanas(m: MedidaLinea) {
     ? "ninguno terminó en una reserva pagada en el sitio"
     : `${numero(m.ventaPropia)} ${m.ventaPropia === 1 ? "terminó" : "terminaron"} en reserva pagada`;
   return `Los anuncios de cabañas costaron ${plata(m.inversion)} y trajeron ${numero(m.consultas)} consultas por WhatsApp, a ${plata(div(m.inversion, m.consultas))} cada una. En Google, ${numero(m.intencion)} personas apretaron «Reservar» y ${reservas}. Ojo: las reservas que se cierran conversando por WhatsApp no quedan registradas en ninguna parte medible, así que la cifra real de reservas es mayor o igual a esta.`;
+}
+
+// ── Camino de la reserva ─────────────────────────────────────
+/** Los seis pasos, en orden, desde que aprietan «Reservar» hasta que pagan.
+ *  Los cuatro del medio los avisa el motor de reservas (ver PASOS_RESERVA). */
+const CAMINO: Array<{ clave: string; nombre: string; intermedio: boolean }> = [
+  { clave: "cabanas_reservar", nombre: "Apretó «Reservar»", intermedio: false },
+  ...Object.entries(PASOS_RESERVA).map(([clave, nombre]) => ({ clave, nombre, intermedio: true })),
+  { clave: "cabanas_reserva_pagada", nombre: "Reserva pagada", intermedio: false },
+];
+
+/** Tabla de los seis pasos: cuántos llegaron a cada uno y qué parte del paso
+ *  anterior siguió. Si el motor todavía no avisa nada en el período, se
+ *  muestran solo los dos extremos y un aviso, en vez de porcentajes vacíos. */
+function CaminoReserva({ sitio, google }: { sitio: number[]; google: number[] }) {
+  const hayIntermedios = CAMINO.some((p, i) => p.intermedio && sitio[i] > 0);
+  const visibles = CAMINO.map((p, i) => ({ ...p, i })).filter((p) => hayIntermedios || !p.intermedio);
+  const paso = (serie: number[], k: number) => {
+    const actual = serie[visibles[k].i];
+    if (k === 0) return { cantidad: numero(actual), pasa: "—" };
+    const antes = serie[visibles[k - 1].i];
+    return { cantidad: numero(actual), pasa: antes > 0 ? porcentaje(actual / antes, 1) : "—" };
+  };
+  return (
+    <Tarjeta titulo="Camino de la reserva" extra="de «Reservar» a la reserva pagada"
+             nota={hayIntermedios
+               ? "«Pasó» es qué parte de los del paso anterior llegó a este. Se cuentan veces, no personas: alguien que abre dos cabañas suma dos."
+               : undefined}>
+      {hayIntermedios ? null : (
+        <div className="aviso info" style={{ marginBottom: 12 }}>
+          Los pasos intermedios se miden desde que se encendió el aviso del motor de reservas; todavía no hay datos en este período.
+        </div>
+      )}
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ minWidth: 520 }}>
+          <thead>
+            <tr>
+              <th>Paso</th>
+              <th>Todo el sitio</th>
+              <th>Pasó</th>
+              <th>Desde anuncios de Google (cabañas)</th>
+              <th>Pasó</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visibles.map((p, k) => {
+              const s = paso(sitio, k);
+              const g = paso(google, k);
+              return (
+                <tr key={p.clave}>
+                  <td>{p.nombre}</td>
+                  <td className="n">{s.cantidad}</td>
+                  <td className="n" style={{ color: "var(--tinta2)" }}>{s.pasa}</td>
+                  <td className="n">{g.cantidad}</td>
+                  <td className="n" style={{ color: "var(--tinta2)" }}>{g.pasa}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Tarjeta>
+  );
 }
 
 /** Tiñe la celda según su peso dentro del total, como en la tabla de
